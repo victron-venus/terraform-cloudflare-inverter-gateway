@@ -44,7 +44,7 @@ class ScorecardJSONTests(unittest.TestCase):
             guard.validate(result, REPO, SHA)
 
     def test_actual_v56_report_is_preserved(self) -> None:
-        fixture = Path(__file__).parent / "fixtures/scorecard-v5.6.0.json"
+        fixture = Path(__file__).parent / "fixtures/scorecard-v5.7.0.json"
         result = json.loads(fixture.read_text())
         original = copy.deepcopy(result)
         guard.validate(result, REPO, SHA)
