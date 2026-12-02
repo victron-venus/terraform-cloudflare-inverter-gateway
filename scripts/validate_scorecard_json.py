@@ -31,7 +31,7 @@ CHECKS = frozenset(
         "Maintained",
     }
 )
-VERSION = {"version": "v5.6.0", "commit": "61e84743356275f6ffca23b1b2f2cb945e19eb96"}
+VERSION = {"version": "v5.7.0", "commit": "d7552fb3cdc05e9f6426177d3328887304fce554"}
 # JSON2 contains every check, including checks excluded by the SARIF policy.
 # Only these exact normal results in pinned checks/evaluation/{packaging,
 # signed_releases}.go may lack a score; runtime-error results remain failures.
@@ -53,7 +53,7 @@ def validate_check_score(check: dict, name: str) -> None:
         and check.get("error") is None
     ):
         return
-    # In pinned v5.6.0 every runtime-error constructor sets score=-1.
+    # In pinned v5.7.0 every runtime-error constructor sets score=-1.
     if (
         not isinstance(score, int)
         or isinstance(score, bool)
