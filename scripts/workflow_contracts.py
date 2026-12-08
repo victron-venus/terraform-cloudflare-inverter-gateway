@@ -15,6 +15,10 @@ from pathlib import Path
 
 import yaml
 
+FULL_COMMIT_SHA = r"[0-9a-f]{40}"
+QUALITY_GATE = "quality-gate.yml"
+GENERATOR_CONSUMERS = {QUALITY_GATE, "release-pipeline.yml"}
+
 
 class UniqueKeyLoader(yaml.BaseLoader):
     """Keep YAML scalars as strings and reject ambiguous mappings."""
@@ -43,7 +47,7 @@ def validate_codeql(workflows):
                 )
             }
             if len(pins) > 1 or any(
-                not re.fullmatch(r"[0-9a-f]{40}", pin) for pin in pins
+                not re.fullmatch(FULL_COMMIT_SHA, pin) for pin in pins
             ):
                 raise ValueError(
                     f"{filename}/{name}: CodeQL actions must share one full commit SHA"
@@ -65,7 +69,7 @@ def validate_workflow_pins(filename, workflow, pins):
             if not reference or reference.startswith("./"):
                 continue
             action, _, revision = reference.partition("@")
-            if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            if not re.fullmatch(FULL_COMMIT_SHA, revision):
                 raise ValueError(f"{filename}: {action} must use a full commit SHA")
             if pins is not None and (action not in pins or revision != pins[action]):
                 raise ValueError(f"{filename}: {action} differs from generator pins")
@@ -81,10 +85,12 @@ def validate_generator_pins(directory, workflows):
     pins = None if not manifest.exists() else {
         pin["packageName"]: pin["digest"] for pin in json.loads(manifest.read_text())
     }
-    if pins is not None and any(not re.fullmatch(r"[0-9a-f]{40}", pin) for pin in pins.values()):
+    if pins is not None and any(
+        not re.fullmatch(FULL_COMMIT_SHA, pin) for pin in pins.values()
+    ):
         raise ValueError("Generator pins must be full commit SHAs")
     for filename, workflow in workflows.items():
-        if filename not in {"quality-gate.yml", "release-pipeline.yml"}:
+        if filename not in GENERATOR_CONSUMERS:
             validate_workflow_pins(filename, workflow, None)
             continue
         source = (directory / ".github/workflows" / filename).read_text()
@@ -95,31 +101,34 @@ def validate_generator_pins(directory, workflows):
         validate_workflow_pins(filename, workflow, pins)
 
 
+def validate_callable(workflows, filename, chain, visited):
+    """Validate one callable workflow and recurse into local job references."""
+    if filename in chain:
+        raise ValueError(f"Recursive validation: {chain} -> {filename}")
+    if filename in visited:
+        return
+    workflow = workflows[filename]
+    triggers = workflow.get("on", {})
+    if not isinstance(triggers, dict) or "workflow_call" not in triggers:
+        raise ValueError(f"{filename}: missing workflow_call")
+    if set(triggers) - {"workflow_call", "workflow_dispatch"}:
+        raise ValueError(f"{filename}: validation must start through Quality gate")
+    visited.add(filename)
+    for name, job in workflow.get("jobs", {}).items():
+        reference = job.get("uses", "")
+        if reference.startswith("./.github/workflows/"):
+            validate_callable(
+                workflows, reference.rsplit("/", 1)[-1], (*chain, filename), visited
+            )
+        elif "runs-on" in job and "timeout-minutes" not in job:
+            raise ValueError(f"{filename}/{name}: an explicit timeout is required")
+
+
 def validate_graph(workflows, validators):
     """Walk callable validators and enforce one orchestration entry point."""
     visited = set()
-
-    def callable_workflow(filename, chain=()):
-        if filename in chain:
-            raise ValueError(f"Recursive validation: {chain} -> {filename}")
-        if filename in visited:
-            return
-        workflow = workflows[filename]
-        triggers = workflow.get("on", {})
-        if not isinstance(triggers, dict) or "workflow_call" not in triggers:
-            raise ValueError(f"{filename}: missing workflow_call")
-        if set(triggers) - {"workflow_call", "workflow_dispatch"}:
-            raise ValueError(f"{filename}: validation must start through Quality gate")
-        visited.add(filename)
-        for name, job in workflow.get("jobs", {}).items():
-            reference = job.get("uses", "")
-            if reference.startswith("./.github/workflows/"):
-                callable_workflow(reference.rsplit("/", 1)[-1], (*chain, filename))
-            elif "runs-on" in job and "timeout-minutes" not in job:
-                raise ValueError(f"{filename}/{name}: an explicit timeout is required")
-
     for filename in validators:
-        callable_workflow(filename)
+        validate_callable(workflows, filename, (), visited)
     return visited
 
 
@@ -141,10 +150,10 @@ def validate(directory: Path, *, actions_only=False) -> None:
             "pull_request" in workflow.get("on", {})
             and filename not in visited
             and filename
-            not in {"quality-gate.yml", "auto-approve.yml", "auto-merge.yml"}
+            not in {QUALITY_GATE, "auto-approve.yml", "auto-merge.yml"}
         ):
             raise ValueError(f"{filename}: PR validator is outside the required gate")
-    gate = workflows["quality-gate.yml"]["jobs"]
+    gate = workflows[QUALITY_GATE]["jobs"]
     expected = {
         f"./.github/workflows/{filename}" for filename in policy["validation_workflows"]
     }

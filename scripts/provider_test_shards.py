@@ -3,12 +3,26 @@
 import hashlib
 import json
 import re
+from pathlib import Path
 
 
 def fingerprint(value):
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def receipt_directory(directory):
+    """Canonicalize the receipts directory and confine relative paths to the cwd."""
+    raw = Path(directory)
+    resolved = raw.resolve()
+    if not raw.is_absolute():
+        root = Path.cwd().resolve()
+        if resolved != root and not resolved.is_relative_to(root):
+            raise ValueError("Provider receipt directory escapes the working directory")
+    if not resolved.is_dir():
+        raise ValueError("Provider receipt directory does not exist")
+    return resolved
 
 
 def checked_inventory(packages):
@@ -68,6 +82,7 @@ def write_receipt(directory, context, packages, index, count, log):
 
 def reconcile(directory, context, packages, count):
     """Require every shard, exact inputs, successful logs and a complete union."""
+    directory = receipt_directory(directory)
     checked_inventory(packages)
     partition(packages, 0, count)
     expected = {f"shard-{i}.json" for i in range(count)}

@@ -11,7 +11,7 @@ import unittest
 import yaml
 
 from test_secure_provider import MODULE as BUILD
-from provider_test_shards import partition, reconcile, write_receipt
+from provider_test_shards import partition, receipt_directory, reconcile, write_receipt
 
 
 class ProviderShardTests(unittest.TestCase):
@@ -27,6 +27,10 @@ class ProviderShardTests(unittest.TestCase):
             )
             write_receipt(root, context, packages, index, 3, log)
         return context, packages
+
+    def test_relative_receipts_directory_escaping_workdir_is_rejected(self):
+        with self.assertRaises(ValueError):
+            receipt_directory(Path("..") / "provider-receipts")
 
     def test_exact_union_with_no_test_package(self):
         with tempfile.TemporaryDirectory() as directory:

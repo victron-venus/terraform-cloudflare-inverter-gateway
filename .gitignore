@@ -21,3 +21,5 @@ terraform.rc
 __pycache__/
 *.py[cod]
 A*S.md
+
+AGENTS.md
