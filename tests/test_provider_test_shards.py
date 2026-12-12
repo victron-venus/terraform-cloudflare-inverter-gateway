@@ -160,24 +160,39 @@ class ProviderShardTests(unittest.TestCase):
             if step.get("name") == "Test exact provider package partition"
         )
         self.assertIn("--test-shards 16", shard_command)
-        self.assertEqual(final["needs"], ["select", "provider_unit_tests"])
+        self.assertIn("--scan-evidence", shard_command)
+        self.assertEqual(final["needs"], ["select", "provider_scan", "provider_unit_tests"])
+        self.assertEqual(shards["needs"], ["select", "provider_scan"])
         self.assertEqual(shards["strategy"]["max-parallel"], 4)
         self.assertIn("needs.select.outputs.mode == 'full'", shards["if"])
         self.assertIn("needs.select.outputs.mode == 'full'", final["if"])
         scan = workflow["jobs"]["provider_scan"]
         self.assertIn("needs.select.outputs.mode == 'scan'", scan["if"])
+        self.assertIn("needs.select.outputs.mode == 'full'", scan["if"])
         self.assertTrue(any("--scan-only" in step.get("run", "") for step in scan["steps"]))
-        guard = final["steps"][0]
-        self.assertEqual(
-            guard["env"]["UNIT_RESULT"], "${{ needs.provider_unit_tests.result }}"
+        adopted = next(
+            step for step in shards["steps"]
+            if step.get("name") == "Adopt the shared scan of this exact revision"
         )
-        for result in ("success", "failure", "cancelled", "skipped", ""):
-            actual = subprocess.run(
-                ["bash", "-c", guard["run"]],
-                env={**os.environ, "UNIT_RESULT": result},
-                check=False,
-            )
-            self.assertEqual(actual.returncode == 0, result == "success")
+        self.assertEqual(adopted["with"]["name"], "provider-fresh-scan")
+        guards = [
+            (step["env"], step["run"])
+            for step in final["steps"]
+            if step.get("name", "").startswith("Require ")
+        ]
+        self.assertEqual(
+            [value for env, _command in guards for value in env.values()],
+            ["${{ needs.provider_scan.result }}", "${{ needs.provider_unit_tests.result }}"],
+        )
+        for env, command in guards:
+            ((variable, _expected),) = tuple(env.items())
+            for result in ("success", "failure", "cancelled", "skipped", ""):
+                actual = subprocess.run(
+                    ["bash", "-c", command],
+                    env={**os.environ, variable: result},
+                    check=False,
+                )
+                self.assertEqual(actual.returncode == 0, result == "success")
         final_command = next(
             step["run"]
             for step in final["steps"]

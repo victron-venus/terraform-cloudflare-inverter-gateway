@@ -65,7 +65,8 @@ class SecureProviderBuildTests(unittest.TestCase):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "output"
                 args = SimpleNamespace(go=Path(sys.executable), output=output, scan_only=True,
-                                       platform="linux_amd64", test_shard=None, test_receipts=None)
+                                       platform="linux_amd64", test_shard=None, test_receipts=None,
+                                       scan_evidence=None)
                 def extract(_archive, temporary):
                     source = temporary / manifest["source_root"]
                     source.mkdir()
@@ -101,6 +102,117 @@ class SecureProviderBuildTests(unittest.TestCase):
                     qualify.assert_not_called()
                     self.assertFalse((output / "provenance.json").exists())
                     self.assertFalse((output / manifest["binary_name"]).exists())
+
+    def test_shared_scan_evidence_must_describe_this_checkout(self):
+        manifest = json.loads((Path(__file__).parents[1] / "security/provider/manifest.json").read_text())
+        original_digest = MODULE.digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = root / "shared"
+            output = root / "output"
+            shared.mkdir()
+            output.mkdir()
+            (shared / "source-vulnerabilities.log").write_text("fixture scanner output")
+
+            def record(**overrides):
+                evidence = {
+                    "kind": "source-vulnerability-scan",
+                    "manifest": manifest,
+                    "actual_go_version": manifest["go_version"],
+                    "platform": "linux_amd64",
+                    "builder_sha256": original_digest(Path(MODULE.__file__)),
+                    "scan_log_sha256": original_digest(shared / "source-vulnerabilities.log"),
+                    "unit_tests_executed": False,
+                    "binary_emitted": False,
+                }
+                evidence.update(overrides)
+                (shared / "source-scan.json").write_text(json.dumps(evidence))
+
+            for field, value in (
+                ("kind", "unit-test-qualification"),
+                ("manifest", {**manifest, "source_commit": "0" * 40}),
+                ("actual_go_version", "go1.27.4"),
+                ("platform", "darwin_arm64"),
+                ("builder_sha256", "0" * 64),
+                ("scan_log_sha256", "0" * 64),
+            ):
+                with self.subTest(field=field):
+                    record(**{field: value})
+                    with self.assertRaises(SystemExit):
+                        MODULE.adopt_scan_evidence(
+                            shared, output, manifest, manifest["go_version"], "linux_amd64"
+                        )
+                    self.assertFalse((output / "source-scan.json").exists())
+            record()
+            MODULE.adopt_scan_evidence(
+                shared, output, manifest, manifest["go_version"], "linux_amd64"
+            )
+            adopted = json.loads((output / "source-scan.json").read_text())
+            self.assertEqual(adopted["manifest"]["source_commit"], manifest["source_commit"])
+            self.assertEqual(
+                (output / "source-vulnerabilities.log").read_text(), "fixture scanner output"
+            )
+
+    def test_shard_adopts_the_shared_scan_instead_of_scanning_again(self):
+        manifest = json.loads((Path(__file__).parents[1] / "security/provider/manifest.json").read_text())
+        original_digest = MODULE.digest
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shared = root / "shared"
+            output = root / "output"
+            shared.mkdir()
+            (shared / "source-vulnerabilities.log").write_text("fixture scanner output")
+            (shared / "source-scan.json").write_text(json.dumps({
+                "kind": "source-vulnerability-scan",
+                "manifest": manifest,
+                "actual_go_version": manifest["go_version"],
+                "platform": "linux_amd64",
+                "builder_sha256": original_digest(Path(MODULE.__file__)),
+                "scan_log_sha256": original_digest(shared / "source-vulnerabilities.log"),
+                "unit_tests_executed": False,
+                "binary_emitted": False,
+            }))
+            args = SimpleNamespace(
+                go=Path(sys.executable), output=output, scan_only=False,
+                platform="linux_amd64", test_shard=0, test_receipts=None,
+                test_shards=16, qualification_id="a" * 40, scan_evidence=shared,
+            )
+            commands = []
+
+            def extract(_archive, temporary):
+                source = temporary / manifest["source_root"]
+                source.mkdir()
+                (source / "LICENSE").write_text("fixture license")
+
+            def stage(command, _source, _environment, log, **_kwargs):
+                commands.append(" ".join(str(item) for item in command))
+                log.write_text("fixture")
+
+            def digest(path):
+                if path.name == "source.tar.gz":
+                    return manifest["source_sha256"]
+                return original_digest(path)
+
+            with patch.object(MODULE, "parse_arguments", return_value=args), patch.object(
+                MODULE.subprocess, "check_output", return_value=manifest["go_version"]
+            ), patch.object(MODULE, "download_source"), patch.object(
+                MODULE, "extract_source", side_effect=extract
+            ), patch.object(MODULE, "digest", side_effect=digest), patch.object(
+                MODULE, "run", side_effect=stage
+            ), patch.object(MODULE, "qualify_tests", return_value={}) as qualify:
+                MODULE.main()
+            qualify.assert_called_once()
+            self.assertFalse([command for command in commands if "govulncheck" in command])
+            self.assertTrue((output / "source-scan.json").is_file())
+
+    def test_scan_evidence_is_only_accepted_by_a_test_shard(self):
+        argv = [
+            "build", "--go", "go", "--output", "out", "--platform", "linux_amd64",
+            "--scan-evidence", "shared",
+        ]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                MODULE.parse_arguments()
 
     def test_standalone_retains_full_suite_with_multi_hour_budget(self):
         with tempfile.TemporaryDirectory() as directory:

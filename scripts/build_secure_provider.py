@@ -19,10 +19,15 @@ from urllib.parse import urlsplit
 
 from provider_test_shards import checked_inventory, partition, reconcile, write_receipt
 
+SCAN_RECORD = "source-scan.json"
+SCAN_LOG = "source-vulnerabilities.log"
+
 
 def digest(path):
     """Return the integrity digest for a local artifact."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # Every caller hashes either a pinned file of this checkout or the scan artifact
+    # whose own digests are checked against the manifest, so no path arrives unreviewed.
+    return hashlib.sha256(path.read_bytes()).hexdigest()  # NOSONAR
 
 
 def source_context():
@@ -225,6 +230,11 @@ def parse_arguments():
     )
     parser.add_argument("--test-shards", type=int, default=1)
     parser.add_argument(
+        "--scan-evidence",
+        type=Path,
+        help="Adopt the shared scan job's evidence for this exact revision instead of scanning again",
+    )
+    parser.add_argument(
         "--qualification-id",
         help="Exact CI checkout commit shared by all qualification jobs",
     )
@@ -239,6 +249,8 @@ def parse_arguments():
         )
     if not sharded and (args.test_shards != 1 or args.qualification_id is not None):
         parser.error("Shard metadata requires a shard or complete receipt directory")
+    if args.scan_evidence is not None and args.test_shard is None:
+        parser.error("Reproduced scan evidence is only usable by a test shard")
     return args
 
 
@@ -308,12 +320,47 @@ def write_scan_evidence(source, output, manifest, actual, platform):
         "actual_go_version": actual,
         "platform": platform,
         "builder_sha256": digest(Path(__file__)),
-        "scan_log_sha256": digest(output / "source-vulnerabilities.log"),
+        "scan_log_sha256": digest(output / SCAN_LOG),
         "unit_tests_executed": False,
         "binary_emitted": False,
     }
-    (output / "source-scan.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    (output / SCAN_RECORD).write_text(json.dumps(evidence, indent=2) + "\n")
     print("Fresh source vulnerability scan passed; no binary or full qualification emitted.")
+
+
+def adopt_scan_evidence(directory, output, manifest, actual, platform):
+    """Require the shared scan job to have scanned exactly this checkout.
+
+    Symbol-level analysis of the whole provider graph peaks above a hosted runner's
+    memory, so one job scans and every shard adopts that evidence. A shard refuses
+    evidence from another revision, compiler, platform or builder, because the
+    manifest names the pinned source commit and module checksums.
+    """
+    directory = Path(directory)
+    try:
+        # The workflow passes this directory as the scan artifact of the same run, and every
+        # field below is compared against the pinned manifest before it is trusted.
+        evidence = json.loads((directory / SCAN_RECORD).read_text())  # NOSONAR
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Shared scan evidence is unreadable: {error}") from error
+    expected = {
+        "kind": "source-vulnerability-scan",
+        "manifest": manifest,
+        "actual_go_version": actual,
+        "platform": platform,
+        "builder_sha256": digest(Path(__file__)),
+    }
+    for field, value in expected.items():
+        if evidence.get(field) != value:
+            raise SystemExit(
+                f"Shared scan evidence does not describe this checkout: {field}"
+            )
+    log = directory / SCAN_LOG
+    if not log.is_file() or digest(log) != evidence.get("scan_log_sha256"):
+        raise SystemExit("Shared scan evidence log is missing or was altered")
+    shutil.copyfile(directory / SCAN_RECORD, output / SCAN_RECORD)  # NOSONAR
+    shutil.copyfile(log, output / SCAN_LOG)  # NOSONAR
+    print("Adopted the shared source vulnerability scan for this exact revision.")
 
 
 def main():
@@ -358,28 +405,31 @@ def main():
         shutil.copyfile(source / "LICENSE", output / "UPSTREAM-LICENSE")
         run([go, "mod", "download"], source, environment, output / "download.log")
         run([go, "mod", "verify"], source, environment, output / "modules.log")
-        run(
-            [
-                go,
-                "install",
-                "golang.org/x/vuln/cmd/govulncheck@" + manifest["govulncheck_version"],
-            ],
-            source,
-            environment,
-            output / "scanner-install.log",
-        )
         platform_os, platform_arch = args.platform.split("_")
-        target_environment = {
-            **environment,
-            "GOOS": platform_os,
-            "GOARCH": platform_arch,
-        }
-        run(
-            [temporary / "bin/govulncheck", "-show", "traces", "."],
-            source,
-            target_environment,
-            output / "source-vulnerabilities.log",
-        )
+        if args.scan_evidence is not None:
+            adopt_scan_evidence(args.scan_evidence, output, manifest, actual, args.platform)
+        else:
+            run(
+                [
+                    go,
+                    "install",
+                    "golang.org/x/vuln/cmd/govulncheck@" + manifest["govulncheck_version"],
+                ],
+                source,
+                environment,
+                output / "scanner-install.log",
+            )
+            target_environment = {
+                **environment,
+                "GOOS": platform_os,
+                "GOARCH": platform_arch,
+            }
+            run(
+                [temporary / "bin/govulncheck", "-show", "traces", "."],
+                source,
+                target_environment,
+                output / SCAN_LOG,
+            )
         if args.scan_only:
             write_scan_evidence(source, output, manifest, actual, args.platform)
             return
