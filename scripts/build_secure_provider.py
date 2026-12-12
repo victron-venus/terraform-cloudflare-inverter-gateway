@@ -369,10 +369,16 @@ def main():
             output / "scanner-install.log",
         )
         platform_os, platform_arch = args.platform.split("_")
+        # Symbol-level analysis of the whole provider graph peaks at the memory
+        # a hosted runner has in total, so the runner is killed mid-scan and the
+        # step reports only a shutdown signal. Bound the collector: the same
+        # analysis runs to completion, it just spends CPU on collection instead
+        # of holding the peak in uncollected heap.
         target_environment = {
             **environment,
             "GOOS": platform_os,
             "GOARCH": platform_arch,
+            "GOMEMLIMIT": "6GiB",
         }
         run(
             [temporary / "bin/govulncheck", "-show", "traces", "."],
