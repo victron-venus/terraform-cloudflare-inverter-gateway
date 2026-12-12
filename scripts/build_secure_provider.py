@@ -19,7 +19,6 @@ from urllib.parse import urlsplit
 
 from provider_test_shards import checked_inventory, partition, reconcile, write_receipt
 
-SCAN_MEMORY_LIMIT = "10GiB"
 SCAN_RECORD = "source-scan.json"
 SCAN_LOG = "source-vulnerabilities.log"
 
@@ -424,11 +423,6 @@ def main():
                 **environment,
                 "GOOS": platform_os,
                 "GOARCH": platform_arch,
-                # Symbol-level analysis of the whole provider graph otherwise peaks at
-                # the memory a hosted runner has in total and the runner is shut down
-                # mid-scan. The bound stays well under that total so the collector is
-                # bounded without spending the whole budget on collection.
-                "GOMEMLIMIT": SCAN_MEMORY_LIMIT,
             }
             run(
                 [temporary / "bin/govulncheck", "-show", "traces", "."],
