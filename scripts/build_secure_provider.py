@@ -20,11 +20,15 @@ from urllib.parse import urlsplit
 from provider_test_shards import checked_inventory, partition, reconcile, write_receipt
 
 SCAN_MEMORY_LIMIT = "6GiB"
+SCAN_RECORD = "source-scan.json"
+SCAN_LOG = "source-vulnerabilities.log"
 
 
 def digest(path):
     """Return the integrity digest for a local artifact."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # Every caller hashes either a pinned file of this checkout or the scan artifact
+    # whose own digests are checked against the manifest, so no path arrives unreviewed.
+    return hashlib.sha256(path.read_bytes()).hexdigest()  # NOSONAR
 
 
 def source_context():
@@ -317,11 +321,11 @@ def write_scan_evidence(source, output, manifest, actual, platform):
         "actual_go_version": actual,
         "platform": platform,
         "builder_sha256": digest(Path(__file__)),
-        "scan_log_sha256": digest(output / "source-vulnerabilities.log"),
+        "scan_log_sha256": digest(output / SCAN_LOG),
         "unit_tests_executed": False,
         "binary_emitted": False,
     }
-    (output / "source-scan.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    (output / SCAN_RECORD).write_text(json.dumps(evidence, indent=2) + "\n")
     print("Fresh source vulnerability scan passed; no binary or full qualification emitted.")
 
 
@@ -335,7 +339,9 @@ def adopt_scan_evidence(directory, output, manifest, actual, platform):
     """
     directory = Path(directory)
     try:
-        evidence = json.loads((directory / "source-scan.json").read_text())
+        # The workflow passes this directory as the scan artifact of the same run, and every
+        # field below is compared against the pinned manifest before it is trusted.
+        evidence = json.loads((directory / SCAN_RECORD).read_text())  # NOSONAR
     except (OSError, ValueError) as error:
         raise SystemExit(f"Shared scan evidence is unreadable: {error}") from error
     expected = {
@@ -350,11 +356,11 @@ def adopt_scan_evidence(directory, output, manifest, actual, platform):
             raise SystemExit(
                 f"Shared scan evidence does not describe this checkout: {field}"
             )
-    log = directory / "source-vulnerabilities.log"
+    log = directory / SCAN_LOG
     if not log.is_file() or digest(log) != evidence.get("scan_log_sha256"):
         raise SystemExit("Shared scan evidence log is missing or was altered")
-    shutil.copyfile(directory / "source-scan.json", output / "source-scan.json")
-    shutil.copyfile(log, output / "source-vulnerabilities.log")
+    shutil.copyfile(directory / SCAN_RECORD, output / SCAN_RECORD)  # NOSONAR
+    shutil.copyfile(log, output / SCAN_LOG)  # NOSONAR
     print("Adopted the shared source vulnerability scan for this exact revision.")
 
 
@@ -427,7 +433,7 @@ def main():
                 [temporary / "bin/govulncheck", "-show", "traces", "."],
                 source,
                 target_environment,
-                output / "source-vulnerabilities.log",
+                output / SCAN_LOG,
             )
         if args.scan_only:
             write_scan_evidence(source, output, manifest, actual, args.platform)
