@@ -10,7 +10,7 @@
   "go_version": "go1.27.5",
   "govulncheck_version": "v1.9.0",
   "module_files": {
-    "go.mod": "1cd6277f7e56a82a69df381e0ef9547d818d67072b4d4c9cc02dd3fdb2181bcb",
-    "go.sum": "061f95edea5f2879018cc37429b1c63b1c4ffa193f1b4338a3af7b8cbb2bf635"
+    "go.mod": "a3b9cba8fcb00b5b0bf4c0bcc090b334c462deb863fb6bf32b7ec42cb7d3122f",
+    "go.sum": "df03faaab94a9ae4c4e2da4d96090f02d955f90d87629454d3256b5c7e111a94"
   }
 }
