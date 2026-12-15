@@ -69,6 +69,13 @@ def archive_fixture(entries):
 
 
 class SelectionTests(unittest.TestCase):
+    def setUp(self):
+        # The pinned source and the lock are reconciled by a dedicated test below;
+        # every other test here exercises the selection chain behind that guard.
+        patcher = patch.object(SELECT, "verify_lock_version")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_trusted_run_requires_repository_event_branch_age_and_workflow(self):
         self.assertTrue(SELECT.trusted_run(run_fixture(), REPO, NOW))
         changed_commit = run_fixture()
@@ -124,6 +131,45 @@ class SelectionTests(unittest.TestCase):
                 patch.object(SELECT, "github") as api:
             for event in ("push", "pull_request", "schedule", "workflow_dispatch"):
                 with self.subTest(event=event), self.assertRaisesRegex(ValueError, LOCKFILE):
+                    SELECT.select(REPO, SHA, event, NOW)
+            api.assert_not_called()
+
+    def test_a_lock_that_disagrees_with_the_pinned_source_fails_loudly(self):
+        manifest = {"provider_address": "registry.terraform.io/cloudflare/cloudflare",
+                    "upstream_version": "5.24.0", "build_version": "5.24.0-openssf.4"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lock = root / LOCKFILE
+            lock.write_text(
+                'provider "registry.terraform.io/cloudflare/cloudflare" {\n'
+                '  version     = "5.30.0"\n  hashes = [\n    "h1:abc=",\n  ]\n}\n'
+            )
+            self.assertEqual(BUILD.lock_version(root, manifest), "5.30.0")
+            with self.assertRaisesRegex(SystemExit, "5.30.0.*5.24.0|5.24.0.*5.30.0"):
+                BUILD.verify_lock_version(root, manifest)
+            lock.write_text(
+                'provider "registry.terraform.io/cloudflare/cloudflare" {\n'
+                '  version     = "5.24.0"\n}\n'
+            )
+            BUILD.verify_lock_version(root, manifest)
+            lock.write_text('provider "registry.terraform.io/hashicorp/local" {\n  version = "2.9.1"\n}\n')
+            with self.assertRaisesRegex(SystemExit, "records no version"):
+                BUILD.verify_lock_version(root, manifest)
+
+    def test_select_refuses_a_lock_that_disagrees_with_the_pinned_source(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(SELECT, "ROOT", Path(directory)), \
+                patch.object(SELECT, "verify_lock_version", BUILD.verify_lock_version), \
+                patch.object(SELECT, "github") as api:
+            root = Path(directory)
+            (root / "security/provider").mkdir(parents=True)
+            (root / "security/provider/manifest.json").write_text(json.dumps({
+                "provider_address": "registry.terraform.io/cloudflare/cloudflare",
+                "upstream_version": "5.24.0", "build_version": "5.24.0-openssf.4"}))
+            (root / LOCKFILE).write_text(
+                'provider "registry.terraform.io/cloudflare/cloudflare" {\n  version = "5.30.0"\n}\n')
+            for event in ("push", "pull_request", "schedule", "workflow_dispatch"):
+                with self.subTest(event=event), self.assertRaisesRegex(SystemExit, "5.30.0"):
                     SELECT.select(REPO, SHA, event, NOW)
             api.assert_not_called()
 

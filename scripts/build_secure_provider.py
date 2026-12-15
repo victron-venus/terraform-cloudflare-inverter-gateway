@@ -47,6 +47,38 @@ def lock_digest(root):
     return digest(path)
 
 
+def lock_version(root, manifest):
+    """Read the provider version the Terraform in this repository deploys."""
+    lock = (Path(root) / LOCKFILE).read_text()
+    block = re.search(
+        r'provider\s+"' + re.escape(manifest["provider_address"]) + r'"\s*\{(.*?)\}',
+        lock,
+        re.S,
+    )
+    version = re.search(r'version\s*=\s*"([^"]+)"', block.group(1)) if block else None
+    if version is None:
+        raise SystemExit(
+            f"{LOCKFILE} records no version for {manifest['provider_address']}"
+        )
+    return version.group(1)
+
+
+def verify_lock_version(root, manifest):
+    """Refuse to qualify a provider the repository does not deploy.
+
+    Renovate moves the lock; the pinned source is reviewed by hand and excluded
+    from Renovate, so the two drift apart unless a requalification moves both.
+    """
+    locked = lock_version(root, manifest)
+    pinned = manifest["upstream_version"]
+    if locked != pinned:
+        raise SystemExit(
+            f"The lock deploys {manifest['provider_address']} {locked} but the pinned "
+            f"provider source is {pinned} ({manifest['build_version']}): requalify "
+            f"security/provider/manifest.json at {locked} before this gate can pass"
+        )
+
+
 def source_context():
     """Require a verified TLS chain with the strict OpenSSL 3 key policy."""
     if ssl.OPENSSL_VERSION_INFO[0] < 3:
@@ -392,6 +424,7 @@ def main():
         )
     pinned = ROOT / "security/provider"
     manifest = json.loads((pinned / "manifest.json").read_text())
+    verify_lock_version(ROOT, manifest)
     for name, expected in manifest["module_files"].items():
         if digest(pinned / name) != expected:
             raise SystemExit(f"Pinned module-file checksum mismatch: {name}")

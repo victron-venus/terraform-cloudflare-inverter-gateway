@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from build_secure_provider import LOCKFILE, lock_digest, unit_test_command
+from build_secure_provider import LOCKFILE, lock_digest, unit_test_command, verify_lock_version
 from provider_test_shards import checked_inventory, reconcile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -196,6 +196,7 @@ def select(repository, sha, event, now=None):
         raise ValueError("Expected an exact GitHub repository and source commit")
     if not (ROOT / LOCKFILE).is_file():
         raise ValueError(f"Commit {LOCKFILE}; a repository without a lock cannot be qualified")
+    verify_lock_version(ROOT, json.loads((ROOT / "security/provider/manifest.json").read_text()))
     now = now or datetime.now(timezone.utc)
     if event in FORCED:
         return {**fallback, "reason": "Manual dispatch qualifies the pinned inputs now"}

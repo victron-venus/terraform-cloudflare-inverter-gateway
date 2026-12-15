@@ -6,6 +6,13 @@ vulnerabilities in that runtime. The optional build below preserves the 5.24.0
 provider source and updates its compiler and Go dependency graph. It is a
 **project-maintained derivative**, not an official Cloudflare release.
 
+Renovate moves `.terraform.lock.hcl` with the registry release and deliberately
+excludes `security/provider/**`, so the pinned derivative moves only when someone
+requalifies it. Both qualifications therefore refuse to run when the lock's
+recorded provider version differs from the pinned `upstream_version`, and the
+gate stays red until the pin is refreshed at the version the repository deploys.
+A repository without a committed lock cannot be qualified at all.
+
 `security/provider/manifest.json` pins the original upstream commit and archive
 SHA-256, the exact replacement `go.mod`/`go.sum` hashes, Go 1.27.5, and the scanner
 version. The direct updates are x/net 0.62.0, x/text 0.43.0, x/crypto 0.58.0 and
@@ -93,15 +100,24 @@ to other projects. Stage durations and success/failure are retained in
 `stage-timings.jsonl` so preparation, compilation and scanning costs can be
 measured separately. Compiler/module caches remain isolated between jobs.
 
-Every push, pull request and manual invocation requires full qualification.
-A scheduled run may reuse a successful default-branch push/manual qualification
-of the **exact checkout SHA** from the same repository, at most **seven days**
-old. The selector verifies all sixteen successful jobs and final validation,
-GitHub artifact digests, pinned source/modules/toolchain/script hashes, complete
-package inventory and every receipt/log using the same reconciler as a full
-build. Missing, expired, duplicated, inconsistent or inaccessible evidence falls
-back to full qualification. Scheduled runs do not refresh this trust window;
-after it expires they run the complete suite again.
+A run may reuse a successful default-branch qualification of the **same pinned
+inputs**, at most **seven days** old, whatever the trigger. The inputs are the
+upstream commit and archive digest, the replacement `go.mod`/`go.sum` hashes, the
+compiler, the two qualification scripts, the recorded test command, both
+platforms and the `.terraform.lock.hcl` digest. The selector verifies all sixteen
+successful jobs and final validation, GitHub artifact digests, every receipt and
+log through the same reconciler as a full build, and rebuilds that input context
+from the current checkout, so any difference — including a Renovate bump of the
+lock — falls back to full qualification. Only a run that qualified every shard
+itself can be reused; a run that adopted another run's receipts never is.
+Missing, expired, duplicated, inconsistent or inaccessible evidence also falls
+back to full qualification, and a manual invocation always qualifies.
+
+Reuse skips the sixteen compilations, not the attestation: the validation job
+downloads the qualified run's receipts by run id and still verifies the pinned
+source, builds and inspects the executable, and runs the Terraform/OpenTofu TLS,
+mocked-plan and wrapper checks. The seven-day window is what keeps a scheduled
+run from ever attesting a month-old build.
 
 Even when reuse is allowed, a new isolated `--scan-only` invocation verifies the
 source archive and module hashes and queries current vulnerability advisories.
