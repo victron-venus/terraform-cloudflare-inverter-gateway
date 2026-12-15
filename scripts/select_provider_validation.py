@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from build_secure_provider import unit_test_command
+from build_secure_provider import LOCKFILE, lock_digest, unit_test_command
 from provider_test_shards import checked_inventory, reconcile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,7 +143,8 @@ def verify_receipts(artifacts, run, repository, root=ROOT):
             raise ValueError("Qualified module inputs changed")
     packages = checked_inventory(sorted(final["packages.log"].decode().splitlines()))
     context = {
-        "qualification_id": run["head_sha"], "manifest": manifest,
+        "qualification_id": run["head_sha"], "lockfile": lock_digest(root),
+        "manifest": manifest,
         "actual_go_version": manifest["go_version"],
         "test_platform": "linux_amd64", "target_platform": "linux_amd64",
         "scripts": {name: hashlib.sha256((root / "scripts" / name).read_bytes()).hexdigest()
@@ -193,6 +194,8 @@ def select(repository, sha, event, now=None):
     fallback = {"mode": "full", "reason": "Full qualification required", "source_sha": sha}
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Expected an exact GitHub repository and source commit")
+    if not (ROOT / LOCKFILE).is_file():
+        raise ValueError(f"Commit {LOCKFILE}; a repository without a lock cannot be qualified")
     now = now or datetime.now(timezone.utc)
     if event in FORCED:
         return {**fallback, "reason": "Manual dispatch qualifies the pinned inputs now"}

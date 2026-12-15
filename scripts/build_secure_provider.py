@@ -21,6 +21,8 @@ from provider_test_shards import checked_inventory, partition, reconcile, write_
 
 SCAN_RECORD = "source-scan.json"
 SCAN_LOG = "source-vulnerabilities.log"
+LOCKFILE = ".terraform.lock.hcl"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def digest(path):
@@ -28,6 +30,21 @@ def digest(path):
     # Every caller hashes either a pinned file of this checkout or the scan artifact
     # whose own digests are checked against the manifest, so no path arrives unreviewed.
     return hashlib.sha256(path.read_bytes()).hexdigest()  # NOSONAR
+
+
+def lock_digest(root):
+    """Bind a qualification to the provider lock this repository is beholden to.
+
+    The lock is the artefact that says which provider build the Terraform here
+    uses, so a receipt is only meaningful alongside the lock it was produced
+    under. A repository without a committed lock cannot be qualified at all.
+    """
+    path = Path(root) / LOCKFILE
+    if not path.is_file():
+        raise SystemExit(
+            f"Expected a committed {LOCKFILE} beside the pinned provider: {path}"
+        )
+    return digest(path)
 
 
 def source_context():
@@ -273,6 +290,7 @@ def qualify_tests(go, source, environment, output, args, manifest, actual):
     ).splitlines()
     context = {
         "qualification_id": args.qualification_id,
+        "lockfile": lock_digest(ROOT),
         "manifest": manifest,
         "actual_go_version": actual,
         "test_platform": "_".join(native),
@@ -372,7 +390,7 @@ def main():
         raise SystemExit(
             "Output must be a new directory; existing artifacts are never overwritten"
         )
-    pinned = Path(__file__).resolve().parents[1] / "security/provider"
+    pinned = ROOT / "security/provider"
     manifest = json.loads((pinned / "manifest.json").read_text())
     for name, expected in manifest["module_files"].items():
         if digest(pinned / name) != expected:

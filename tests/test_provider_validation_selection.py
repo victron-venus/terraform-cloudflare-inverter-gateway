@@ -15,6 +15,8 @@ from unittest.mock import patch
 import zipfile
 
 from test_secure_provider import MODULE as BUILD
+
+LOCKFILE = BUILD.LOCKFILE
 from provider_test_shards import partition, reconcile, write_receipt
 import select_provider_validation as SELECT
 
@@ -115,6 +117,15 @@ class SelectionTests(unittest.TestCase):
                     self.assertEqual(result["qualified_sha"], SHA)
                     self.assertEqual(result["max_age_days"], 7)
             self.assertEqual(verify.call_count, 3)
+
+    def test_a_repository_without_a_committed_lock_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(SELECT, "ROOT", Path(directory)), \
+                patch.object(SELECT, "github") as api:
+            for event in ("push", "pull_request", "schedule", "workflow_dispatch"):
+                with self.subTest(event=event), self.assertRaisesRegex(ValueError, LOCKFILE):
+                    SELECT.select(REPO, SHA, event, NOW)
+            api.assert_not_called()
 
     def test_manual_dispatch_always_qualifies_now(self):
         with patch.object(SELECT, "github", side_effect=github_fixture([run_fixture()])), \
@@ -226,12 +237,15 @@ class SelectionTests(unittest.TestCase):
             scripts.mkdir()
             for name in ("go.mod", "go.sum"):
                 (pin / name).write_text("pinned " + name)
+            lock = root / LOCKFILE
+            lock.write_text('provider "registry.terraform.io/cloudflare/cloudflare" {}\n')
             manifest = {"go_version": "go1.27.3", "source_sha256": "d" * 64,
                         "module_files": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in pin.iterdir()}}
             (pin / "manifest.json").write_text(json.dumps(manifest))
             for name in ("build_secure_provider.py", "provider_test_shards.py"):
                 (scripts / name).write_text("fixture " + name)
             context = {"qualification_id": SHA, "manifest": manifest,
+                       "lockfile": hashlib.sha256(lock.read_bytes()).hexdigest(),
                        "actual_go_version": manifest["go_version"],
                        "test_platform": "linux_amd64", "target_platform": "linux_amd64",
                        "scripts": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in scripts.iterdir()},
@@ -269,6 +283,13 @@ class SelectionTests(unittest.TestCase):
                 records["provider-unit-receipt-0"]["shard-0.log"] = original
                 (scripts / "build_secure_provider.py").write_text("changed builder")
                 with self.assertRaises(ValueError):
+                    SELECT.verify_receipts(artifacts, run, REPO, root)
+                (scripts / "build_secure_provider.py").write_text("fixture build_secure_provider.py")
+                lock.write_text('provider "registry.terraform.io/cloudflare/cloudflare" { version = "5.31.0" }\n')
+                with self.assertRaises(ValueError):
+                    SELECT.verify_receipts(artifacts, run, REPO, root)
+                lock.unlink()
+                with self.assertRaises(SystemExit):
                     SELECT.verify_receipts(artifacts, run, REPO, root)
 
 
