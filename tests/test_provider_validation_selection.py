@@ -149,7 +149,9 @@ class SelectionTests(unittest.TestCase):
     def test_invalid_receipts_never_fall_back_to_an_older_success(self):
         older = run_fixture()
         older["id"] = 122
-        with patch.object(SELECT, "pages", side_effect=pages_fixture([run_fixture(), older])), \
+        with patch.object(SELECT, "github",
+                          side_effect=github_fixture([run_fixture(), older])), \
+                patch.object(SELECT, "pages", side_effect=pages_fixture([run_fixture(), older])), \
                 patch.object(SELECT, "verify_receipts",
                              side_effect=ValueError("changed receipt")) as verify:
             self.assertEqual(SELECT.select(REPO, SHA, "push", NOW)["mode"], "full")
@@ -161,7 +163,8 @@ class SelectionTests(unittest.TestCase):
         older = run_fixture()
         older["id"] = 122
         served = {124: {"jobs": jobs_fixture("skipped")}, 122: {"jobs": jobs_fixture()}}
-        with patch.object(SELECT, "pages",
+        with patch.object(SELECT, "github", side_effect=github_fixture([adopted, older])), \
+                patch.object(SELECT, "pages",
                           side_effect=pages_fixture([adopted, older], by_run=served)), \
                 patch.object(SELECT, "verify_receipts",
                              return_value={"inventory_sha256": "c" * 64}) as verify:
