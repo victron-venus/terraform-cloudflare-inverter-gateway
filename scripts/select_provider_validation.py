@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Reuse only recent, complete same-commit qualification; otherwise run every shard."""
+"""Reuse a recent complete qualification of the same pinned provider inputs.
+
+The shard work is a function of the pinned provider inputs, not of the commit
+that carries them: manifest and its module-file digests, the builder and
+partitioner scripts, the recorded test command and the platform. ``verify_receipts``
+compares exactly those values against this checkout before any evidence is
+reused, so a qualification transfers only when the work would be identical.
+A manual dispatch always qualifies again.
+"""
 
 import argparse
 from collections import Counter
@@ -21,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_AGE = timedelta(days=7)
 MAX_ARCHIVE = 4 * 1024 * 1024
 MAX_EXPANDED = 32 * 1024 * 1024
+MAX_CANDIDATES = 5
+FORCED = {"workflow_dispatch"}
 WORKFLOW = ".github/workflows/quality-gate.yml"
 
 
@@ -46,13 +56,13 @@ def pages(endpoint, field):
     raise ValueError("Qualification evidence exceeds pagination bound")
 
 
-def trusted_run(run, repository, sha, now):
+def trusted_run(run, repository, now):
     """Require fresh same-repository default-branch push/manual qualification."""
     created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
     return (
         run["status"] == "completed" and run["conclusion"] == "success"
         and run["event"] in {"push", "workflow_dispatch"}
-        and run["head_sha"] == sha and run["head_branch"] == "main"
+        and run["head_branch"] == "main"
         and run["repository"]["full_name"] == repository
         and run["head_repository"]["full_name"] == repository
         and run["path"].split("@")[0] == WORKFLOW
@@ -152,34 +162,51 @@ def verify_receipts(artifacts, run, repository, root=ROOT):
     return summary
 
 
+def qualified_run(repository, now):
+    """Return the newest complete qualification of the current pinned inputs.
+
+    Only a run that compiled and tested every shard itself can qualify another
+    run: a run that adopted another run's receipts has skipped shard jobs, so it
+    fails ``complete_jobs`` and never becomes evidence. Verification runs against
+    this checkout, so any change to the pinned inputs selects full validation.
+    """
+    # One page of default-branch successes covers far more than MAX_AGE of weekly
+    # pushes; a shorter page means the history is already exhausted.
+    runs = github(
+        f"repos/{repository}/actions/workflows/quality-gate.yml/runs?branch=main&status=success&per_page=100"
+    )["workflow_runs"]
+    candidates = sorted(
+        (run for run in runs if trusted_run(run, repository, now)),
+        key=lambda run: run["id"], reverse=True,
+    )[:MAX_CANDIDATES]
+    for run in candidates:
+        jobs = pages(f"repos/{repository}/actions/runs/{run['id']}/jobs?filter=latest", "jobs")
+        if not complete_jobs(jobs):
+            continue
+        artifacts = pages(f"repos/{repository}/actions/runs/{run['id']}/artifacts", "artifacts")
+        return run, verify_receipts(artifacts, run, repository)
+    return None, None
+
+
 def select(repository, sha, event, now=None):
-    """API errors and absent/old evidence conservatively select full validation."""
+    """API errors and absent, old or mismatched evidence conservatively select full."""
     fallback = {"mode": "full", "reason": "Full qualification required", "source_sha": sha}
-    if event != "schedule":
-        return fallback
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Expected an exact GitHub repository and source commit")
     now = now or datetime.now(timezone.utc)
+    if event in FORCED:
+        return {**fallback, "reason": "Manual dispatch qualifies the pinned inputs now"}
     try:
-        runs = []
-        for trigger in ("push", "workflow_dispatch"):
-            runs.extend(pages(
-                f"repos/{repository}/actions/workflows/quality-gate.yml/runs"
-                f"?head_sha={sha}&status=success&event={trigger}", "workflow_runs",
-            ))
-        candidates = sorted((r for r in runs if trusted_run(r, repository, sha, now)),
-                            key=lambda r: r["id"], reverse=True)
-        if not candidates:
+        run, summary = qualified_run(repository, now)
+        if run is None:
             return fallback
-        run = candidates[0]
-        jobs = pages(f"repos/{repository}/actions/runs/{run['id']}/jobs?filter=latest", "jobs")
-        if not complete_jobs(jobs):
-            return fallback
-        artifacts = pages(f"repos/{repository}/actions/runs/{run['id']}/artifacts", "artifacts")
-        summary = verify_receipts(artifacts, run, repository)
         return {
-            "mode": "scan", "reason": "Recent exact-source full qualification verified",
+            # The scheduled run only needs the fresh advisory scan; every other
+            # trigger still validates the repository against the reused receipts.
+            "mode": "scan" if event == "schedule" else "reuse",
+            "reason": "Recent full qualification of these pinned provider inputs verified",
             "source_sha": sha, "qualified_run_id": run["id"],
+            "qualified_sha": run["head_sha"],
             "qualified_at": run["created_at"], "max_age_days": MAX_AGE.days,
             "inventory_sha256": summary["inventory_sha256"],
         }
@@ -198,6 +225,9 @@ def main():
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a", encoding="utf-8") as stream:
             stream.write(f"mode={result['mode']}\n")
+            for name in ("qualified_run_id", "qualified_sha"):
+                if name in result:
+                    stream.write(f"{name}={result[name]}\n")
     print(result["reason"])
 
 
