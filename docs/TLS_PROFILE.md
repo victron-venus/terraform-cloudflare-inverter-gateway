@@ -6,10 +6,10 @@ remediate them or establish Passing readiness.
 
 The maintained module delegates network operations to Terraform/OpenTofu and the
 Cloudflare provider; it does not implement cryptographic primitives. The transport calibration uses official Terraform **1.16.6** (Go **1.26.8**) or OpenTofu **1.13.1**
-(Go **1.27.1**) with the original Cloudflare provider **5.24.0** (Go **1.25.8**).
+(Go **1.27.1**) with the Cloudflare provider **5.28.1** the derivative pins (the lock deploys 5.30.0).
 That original provider is only the baseline for comparison. The recommended
 [local execution profile](SECURE_PROVIDER.md) selects the disclosed
-**5.24.0-openssf.4** derivative built with Go **1.27.5** and updated dependencies;
+**5.28.1-openssf.1** derivative built with Go **1.27.5** and updated dependencies;
 its full qualification is tracked separately.
 Verify authenticated publisher checksums and inspect each actual executable with
 `go version -m /absolute/path/to/binary`. Do not assume a similarly named custom
@@ -77,4 +77,4 @@ separate [verified GitHub CLI TLS profile](release-tls-profile.md).
 
 Primary sources: [Go FIPS runtime mode](https://go.dev/doc/security/fips140),
 [Go1.25.8 TLS filters](https://github.com/golang/go/blob/go1.25.8/src/crypto/tls/defaults_fips140.go),
-[Cloudflare5.24 provider](https://github.com/cloudflare/terraform-provider-cloudflare/tree/v5.24.0).
+[Cloudflare 5.28 provider](https://github.com/cloudflare/terraform-provider-cloudflare/tree/v5.28.1).

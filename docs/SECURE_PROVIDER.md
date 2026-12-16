@@ -2,9 +2,22 @@
 
 The official Cloudflare 5.24.0 and 5.28.0 executables were built with Go 1.25.8.
 The [dependency review](dependency-security.md) records older client-side
-vulnerabilities in that runtime. The optional build below preserves the 5.24.0
-provider source and updates its compiler and Go dependency graph. It is a
+vulnerabilities in that runtime. The optional build below preserves the Cloudflare
+5.28.1 provider source and updates its compiler and Go dependency graph. It is a
 **project-maintained derivative**, not an official Cloudflare release.
+
+The pin trails the deployed lock, which records **5.30.0**, and that drift is
+recorded rather than implied. Cloudflare 5.29.0 introduced
+`internal/services/load_balancer/plan_protocol_test.go`, whose
+`TestLoadBalancerRemovedConfigurationResetsAPIDefaults` fails on 5.29.0 and 5.30.0
+for any environment with a Terraform CLI present
+(`ttl` expected `30`, got `120`, at line 575), on Terraform 1.15.7 and 1.16.6
+alike and on pristine upstream source with no overlay. Upstream cannot see it:
+their unit shards run only on `workflow_dispatch` on a self-hosted runner and the
+test skips when no CLI is on `PATH`. 5.28.1 is therefore the newest version whose
+suite this repository can run to completion. `manifest.json` carries the waiver —
+the failing test, the assertion, and an expiry date — and `verify_lock_version`
+refuses to qualify once it is missing, incomplete or expired.
 
 Renovate moves `.terraform.lock.hcl` with the registry release and deliberately
 excludes `security/provider/**`, so the pinned derivative moves only when someone
@@ -15,16 +28,17 @@ A repository without a committed lock cannot be qualified at all.
 
 `security/provider/manifest.json` pins the original upstream commit and archive
 SHA-256, the exact replacement `go.mod`/`go.sum` hashes, Go 1.27.5, and the scanner
-version. The direct updates are x/net 0.62.0, x/text 0.43.0, x/crypto 0.58.0 and
-gRPC 1.83.2; their required transitive updates are visible in the module files.
-The derivative also pins Goldmark 1.7.17, which fixes
+version. Cloudflare 5.28.1 ships x/net 0.52.0, x/text 0.36.0, x/crypto 0.50.0 and
+gRPC 1.79.3; the derivative raises exactly the reviewed floors:
+x/net 0.64.0, x/text 0.44.0, x/crypto 0.60.0, x/mod 0.42.0, x/sys 0.50.0,
+x/sync 0.25.0, x/tools 0.52.0 and gRPC 1.83.2. It also pins Goldmark 1.7.17, which fixes
 [GO-2026-5320](https://pkg.go.dev/vuln/GO-2026-5320) in the documentation dependency graph.
 This change does not establish that the provider runtime exposes the affected HTML renderer.
 The x/net update removes the affected HTML parser and renderer versions in
 [GO-2026-6860](https://pkg.go.dev/vuln/GO-2026-6860) and
 [GO-2026-6866](https://pkg.go.dev/vuln/GO-2026-6866) from the selected module graph.
 No provider resource implementation is patched. The internal version string is
-`5.24.0-openssf.4`, and the original Apache-2.0 license is retained with the output.
+`5.28.1-openssf.1`, and the original Apache-2.0 license is retained with the output.
 The compiler update addresses [GO-2026-6809](https://pkg.go.dev/vuln/GO-2026-6809),
 which adds rejection of distrusted intermediate certificates in `crypto/x509`.
 It requires fresh qualification; receipts from a Go 1.27.2 build do not qualify

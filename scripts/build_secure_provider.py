@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -63,20 +64,62 @@ def lock_version(root, manifest):
     return version.group(1)
 
 
-def verify_lock_version(root, manifest):
+WAIVER_FIELDS = (
+    "deployed_lock_version",
+    "qualified_upstream_version",
+    "blocking_test",
+    "blocking_assertion",
+    "expires",
+)
+
+
+def waiver_problem(manifest, locked, today):
+    """Return why a recorded drift waiver is unusable, or None when it holds.
+
+    A pin may trail the lock only behind a complete, dated waiver that names the
+    version it justifies. Anything missing, mismatched or expired is refused.
+    """
+    waiver = manifest.get("drift_waiver")
+    if not waiver:
+        return "no drift waiver is recorded"
+    missing = [field for field in WAIVER_FIELDS if not waiver.get(field)]
+    if missing:
+        return "the drift waiver is missing " + ", ".join(missing)
+    if waiver["deployed_lock_version"] != locked:
+        return f"the drift waiver names lock version {waiver['deployed_lock_version']}"
+    if waiver["qualified_upstream_version"] != manifest["upstream_version"]:
+        return (
+            "the drift waiver names qualified version "
+            f"{waiver['qualified_upstream_version']}"
+        )
+    try:
+        expiry = date.fromisoformat(waiver["expires"])
+    except ValueError:
+        return f"the drift waiver expiry {waiver['expires']!r} is not a date"
+    if today > expiry:
+        return f"the drift waiver expired on {waiver['expires']}"
+    return None
+
+
+def verify_lock_version(root, manifest, today=None):
     """Refuse to qualify a provider the repository does not deploy.
 
     Renovate moves the lock; the pinned source is reviewed by hand and excluded
     from Renovate, so the two drift apart unless a requalification moves both.
+    A recorded, expiring waiver is the only way for the pin to trail the lock.
     """
     locked = lock_version(root, manifest)
     pinned = manifest["upstream_version"]
-    if locked != pinned:
-        raise SystemExit(
-            f"The lock deploys {manifest['provider_address']} {locked} but the pinned "
-            f"provider source is {pinned} ({manifest['build_version']}): requalify "
-            f"security/provider/manifest.json at {locked} before this gate can pass"
-        )
+    if locked == pinned:
+        return
+    problem = waiver_problem(manifest, locked, today or date.today())
+    if problem is None:
+        return
+    raise SystemExit(
+        f"The lock deploys {manifest['provider_address']} {locked} but the pinned "
+        f"provider source is {pinned} ({manifest['build_version']}) and {problem}: "
+        f"requalify security/provider/manifest.json at {locked} before this gate can pass"
+    )
 
 
 def source_context():

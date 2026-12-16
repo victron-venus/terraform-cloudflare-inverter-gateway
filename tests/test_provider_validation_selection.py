@@ -1,7 +1,7 @@
 """Recent complete receipts of the same pinned inputs may save the shard matrix."""
 
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -155,6 +155,45 @@ class SelectionTests(unittest.TestCase):
             lock.write_text('provider "registry.terraform.io/hashicorp/local" {\n  version = "2.9.1"\n}\n')
             with self.assertRaisesRegex(SystemExit, "records no version"):
                 BUILD.verify_lock_version(root, manifest)
+
+    def test_a_recorded_waiver_allows_the_pin_to_trail_the_lock(self):
+        manifest = {
+            "provider_address": "registry.terraform.io/cloudflare/cloudflare",
+            "upstream_version": "5.28.1", "build_version": "5.28.1-openssf.1",
+            "drift_waiver": {
+                "deployed_lock_version": "5.30.0",
+                "qualified_upstream_version": "5.28.1",
+                "blocking_test": "TestLoadBalancerRemovedConfigurationResetsAPIDefaults",
+                "blocking_assertion": "ttl expected \"30\", got \"120\"",
+                "expires": "2027-01-16",
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lock = root / LOCKFILE
+            lock.write_text(
+                'provider "registry.terraform.io/cloudflare/cloudflare" {\n  version = "5.30.0"\n}\n')
+            BUILD.verify_lock_version(root, manifest, date(2026, 12, 16))
+            with self.assertRaisesRegex(SystemExit, "expired"):
+                BUILD.verify_lock_version(root, manifest, date(2027, 1, 17))
+            for field in ("deployed_lock_version", "qualified_upstream_version",
+                          "blocking_test", "blocking_assertion", "expires"):
+                broken = {**manifest, "drift_waiver": {**manifest["drift_waiver"]}}
+                broken["drift_waiver"][field] = ""
+                with self.subTest(missing=field), self.assertRaisesRegex(SystemExit, "missing"):
+                    BUILD.verify_lock_version(root, broken, date(2026, 12, 16))
+            for field, value, reason in (
+                ("deployed_lock_version", "5.29.0", "names lock version"),
+                ("qualified_upstream_version", "5.29.0", "names qualified version"),
+                ("expires", "next-week", "is not a date"),
+            ):
+                broken = {**manifest, "drift_waiver": {**manifest["drift_waiver"], field: value}}
+                with self.subTest(invalid=field), self.assertRaisesRegex(SystemExit, reason):
+                    BUILD.verify_lock_version(root, broken, date(2026, 12, 16))
+            lock.write_text(
+                'provider "registry.terraform.io/cloudflare/cloudflare" {\n  version = "5.28.1"\n}\n')
+            no_waiver = {k: v for k, v in manifest.items() if k != "drift_waiver"}
+            BUILD.verify_lock_version(root, no_waiver, date(2028, 1, 1))
 
     def test_select_refuses_a_lock_that_disagrees_with_the_pinned_source(self):
         with tempfile.TemporaryDirectory() as directory, \

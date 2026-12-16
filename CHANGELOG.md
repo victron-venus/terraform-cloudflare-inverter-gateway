@@ -1,5 +1,38 @@
 # Source change history
 
+## 2026-12-16
+
+### Security
+
+- Requalify the disclosed provider build at Cloudflare **5.28.1** from upstream
+  commit `9b51a582458f5c5d46d8547ed2604fcba91fb861`, raising exactly the reviewed
+  floors on its own graph: x/net 0.64.0, x/text 0.44.0, x/crypto 0.60.0,
+  x/mod 0.42.0, x/sys 0.50.0, x/sync 0.25.0, x/tools 0.52.0 and gRPC 1.83.2. The
+  internal version is `5.28.1-openssf.1`; no provider resource implementation is
+  patched.
+- **5.30.0 is unqualifiable, and the drift is recorded rather than hidden.** The
+  deployed lock records 5.30.0; upstream 5.29.0 added
+  `internal/services/load_balancer/plan_protocol_test.go`, whose
+  `TestLoadBalancerRemovedConfigurationResetsAPIDefaults` fails on both 5.29.0 and
+  5.30.0 for any environment with a Terraform CLI present — `ttl` expected `30`,
+  got `120` at line 575 — on Terraform 1.15.7 and 1.16.6, and on pristine upstream
+  source with no overlay. Upstream cannot see it: the unit shards run only on
+  `workflow_dispatch` on a self-hosted runner and the test skips without a
+  Terraform CLI. `security/provider/manifest.json` records the waiver with the
+  failing test, the assertion and an expiry of 2027-01-16, and the gate refuses to
+  qualify when that waiver is missing, incomplete or expired.
+- The gate refuses to run when the lock's provider version and the manifest's
+  pinned `upstream_version` disagree without such a waiver, so the two can no
+  longer drift apart silently.
+
+### CI
+
+- Reuse a recent complete qualification of the same pinned inputs instead of
+  requiring the sixteen shards on every push and pull request, and let the
+  repository validation adopt those receipts by run id. The shards cost
+  thirty to fifty minutes each and 99.96% of that is compiling the same graph;
+  the tests themselves take sixteen seconds in total.
+
 ## 2026-11-02
 
 ### Security
