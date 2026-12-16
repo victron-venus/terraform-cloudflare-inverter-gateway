@@ -1,6 +1,6 @@
 # FLOSS development and validation
 
-Official OpenTofu **1.13.1** (MPL-2.0), the Cloudflare 5.24.0/local 2.9.1 providers,
+Official OpenTofu **1.13.1** (MPL-2.0), the Cloudflare 5.28.1/local 2.9.1 providers,
 Python, Git and actionlint provide a tested FLOSS source-development route:
 
 ```sh

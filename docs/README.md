@@ -13,7 +13,7 @@ dependency evidence around it.
 ## Toolchain and transport
 
 - [FLOSS development and validation](OPENTOFU.md) — the OpenTofu 1.13.1, provider, Python and actionlint versions that make up the tested FLOSS route.
-- [Reproducible provider security patch](SECURE_PROVIDER.md) — the optional build that keeps Cloudflare provider 5.24.0 source and updates its compiler and dependency graph.
+- [Reproducible provider security patch](SECURE_PROVIDER.md) — the optional build that keeps Cloudflare provider 5.28.1 source and updates its compiler and dependency graph.
 - [Complete local-execution TLS profile](TLS_PROFILE.md) — the key-length policy applied to local tool transport.
 - [Release helper TLS profile](release-tls-profile.md) — the verified `gh` TLS profile used by release helpers.
 

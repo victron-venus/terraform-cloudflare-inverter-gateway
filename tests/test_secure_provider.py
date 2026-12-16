@@ -86,6 +86,8 @@ class SecureProviderBuildTests(unittest.TestCase):
                 def digest(path):
                     return manifest["source_sha256"] if path.name == "source.tar.gz" else original_digest(path)
                 with patch.object(MODULE, "parse_arguments", return_value=args), patch.object(
+                    MODULE, "verify_lock_version"
+                ), patch.object(
                     MODULE.subprocess, "check_output", return_value=manifest["go_version"]
                 ), patch.object(MODULE, "download_source"), patch.object(MODULE, "extract_source", side_effect=extract), patch.object(
                     MODULE, "digest", side_effect=digest
@@ -194,6 +196,8 @@ class SecureProviderBuildTests(unittest.TestCase):
                 return original_digest(path)
 
             with patch.object(MODULE, "parse_arguments", return_value=args), patch.object(
+                MODULE, "verify_lock_version"
+            ), patch.object(
                 MODULE.subprocess, "check_output", return_value=manifest["go_version"]
             ), patch.object(MODULE, "download_source"), patch.object(
                 MODULE, "extract_source", side_effect=extract
