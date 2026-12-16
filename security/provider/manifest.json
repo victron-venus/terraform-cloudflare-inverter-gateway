@@ -1,16 +1,26 @@
 {
-  "source_url": "https://github.com/cloudflare/terraform-provider-cloudflare/archive/4f360d592a7d968c684a9b212c26808534b7c0d3.tar.gz",
-  "source_commit": "4f360d592a7d968c684a9b212c26808534b7c0d3",
-  "source_sha256": "e04e1b7c9cafcf89c748b41df8b856b7bf9565c5605e3c930db1a71ebf5ab842",
-  "source_root": "terraform-provider-cloudflare-4f360d592a7d968c684a9b212c26808534b7c0d3",
+  "source_url": "https://github.com/cloudflare/terraform-provider-cloudflare/archive/9b51a582458f5c5d46d8547ed2604fcba91fb861.tar.gz",
+  "source_commit": "9b51a582458f5c5d46d8547ed2604fcba91fb861",
+  "source_sha256": "fa0976fd11c6c28b8749e62e6164c324a89b50a747b1de20852f2d895259d8f8",
+  "source_root": "terraform-provider-cloudflare-9b51a582458f5c5d46d8547ed2604fcba91fb861",
   "provider_address": "registry.terraform.io/cloudflare/cloudflare",
-  "upstream_version": "5.24.0",
-  "build_version": "5.24.0-openssf.4",
-  "binary_name": "terraform-provider-cloudflare_v5.24.0",
+  "upstream_version": "5.28.1",
+  "build_version": "5.28.1-openssf.1",
+  "binary_name": "terraform-provider-cloudflare_v5.28.1",
   "go_version": "go1.27.5",
   "govulncheck_version": "v1.9.0",
   "module_files": {
-    "go.mod": "a3b9cba8fcb00b5b0bf4c0bcc090b334c462deb863fb6bf32b7ec42cb7d3122f",
-    "go.sum": "df03faaab94a9ae4c4e2da4d96090f02d955f90d87629454d3256b5c7e111a94"
+    "go.mod": "e3fa1abf4757d5c1b0b1a3bb47425d911674bc93d88f70afb289b5edfc011575",
+    "go.sum": "d2afc655718728f77da2c9f09853887cd6dab7b1c40a06dca1cdbdcbfa9bb607"
+  },
+  "deployed_lock_version": "5.30.0",
+  "drift_waiver": {
+    "deployed_lock_version": "5.30.0",
+    "qualified_upstream_version": "5.28.1",
+    "blocking_test": "TestLoadBalancerRemovedConfigurationResetsAPIDefaults",
+    "blocking_assertion": "cloudflare_load_balancer.test: Attribute 'ttl' expected \"30\", got \"120\" at internal/services/load_balancer/plan_protocol_test.go:575",
+    "blocking_test_present_from": "5.29.0",
+    "upstream_ci_blind_spot": "ci.yml runs the unit shards only on workflow_dispatch on a self-hosted lx64 runner, and the test skips when no Terraform CLI is on PATH, so the release pipeline never runs it",
+    "expires": "2027-01-16"
   }
 }
