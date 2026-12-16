@@ -1,10 +1,11 @@
-"""Every validate.yml job must resolve its runner from the labels, never a mode.
+"""Every job must resolve its runner from the labels, never a mode.
 
 The 16-shard provider matrix is the whole cost of a full qualification, and it
 used to pick its runner with `CI_RUNNER_MODE`, which no ladder tier reads. The
 matrix therefore ran on hosted compute whatever pool the repository was given,
 while the rendered quality-gate callers placed their metadata jobs on the pool.
-These tests hold the shard jobs to the same resolver the callers use.
+These tests hold every job to the same resolver the callers use, and hold the
+security jobs to the permissions they declare while their placement changes.
 """
 
 import unittest
@@ -34,8 +35,10 @@ def load(name):
 class RunnerLadderPlacementTests(unittest.TestCase):
     """Keep validate.yml on the tier the repository's labels select."""
 
-    def test_validate_does_not_select_its_runner_by_mode(self):
-        self.assertNotIn("CI_RUNNER_MODE", (WORKFLOWS / "validate.yml").read_text())
+    def test_no_workflow_selects_a_runner_by_mode(self):
+        for path in sorted(WORKFLOWS.glob("*.y*ml")):
+            with self.subTest(workflow=path.name):
+                self.assertNotIn("CI_RUNNER_MODE", path.read_text())
 
     def test_validate_jobs_resolve_runners_through_the_labels(self):
         workflow = load("validate.yml")
@@ -60,6 +63,23 @@ class RunnerLadderPlacementTests(unittest.TestCase):
         self.assertIn(trusted, resolver)
         self.assertLess(resolver.index(trusted), resolver.index("vars.CI_RUNNER_LABELS"))
         self.assertIn("'[\"untrusted-event-refused\"]'", resolver)
+
+    def test_security_jobs_keep_the_permissions_placement_cannot_grant(self):
+        declared = {
+            ("codeql.yml", "analyze"): {"actions": "read", "contents": "read", "security-events": "write"},
+            ("scorecards.yml", "analysis"): {"contents": "read", "actions": "read", "security-events": "write"},
+            ("scorecards.yml", "scorecard"): {
+                "id-token": "write",
+                "contents": "read",
+                "actions": "read",
+                "issues": "read",
+                "pull-requests": "read",
+                "checks": "read",
+            },
+        }
+        for (workflow_name, job_name), permissions in declared.items():
+            with self.subTest(workflow=workflow_name, job=job_name):
+                self.assertEqual(load(workflow_name)["jobs"][job_name]["permissions"], permissions)
 
     def test_shards_report_their_placement_inputs(self):
         workflow = load("validate.yml")
