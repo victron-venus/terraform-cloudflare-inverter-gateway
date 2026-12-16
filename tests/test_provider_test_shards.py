@@ -161,8 +161,10 @@ class ProviderShardTests(unittest.TestCase):
         )
         self.assertIn("--test-shards 16", shard_command)
         self.assertIn("--scan-evidence", shard_command)
-        self.assertEqual(final["needs"], ["select", "provider_scan", "provider_unit_tests"])
-        self.assertEqual(shards["needs"], ["select", "provider_scan"])
+        self.assertEqual(
+            final["needs"], ["placement", "select", "provider_scan", "provider_unit_tests"]
+        )
+        self.assertEqual(shards["needs"], ["placement", "select", "provider_scan"])
         self.assertEqual(shards["strategy"]["max-parallel"], 4)
         self.assertIn("needs.select.outputs.mode == 'full'", shards["if"])
         self.assertIn("needs.select.outputs.mode != 'scan'", final["if"])
@@ -198,20 +200,39 @@ class ProviderShardTests(unittest.TestCase):
             self.assertEqual(guard(scan_command, {**scan_env, "SCAN_RESULT": result}),
                              result == "success")
         (shard_env, shard_command) = guards["Require every provider test shard to succeed"]
-        self.assertEqual(sorted(shard_env), ["SELECTION", "UNIT_RESULT"])
-        for selection, expected in (("full", "success"), ("reuse", "skipped"), ("scan", "skipped")):
+        self.assertEqual(sorted(shard_env), ["SELECTION", "SHARDS", "UNIT_RESULT"])
+        for selection, shards_state, accepted in (
+            ("full", "enabled", {"success"}),
+            ("reuse", "enabled", {"skipped"}),
+            ("scan", "enabled", {"skipped"}),
+            # The temporary stand-down accepts `skipped` as well as `success`, and
+            # it accepts `skipped` only while the switch says the shards are off: a
+            # reworked switch cannot turn a missing shard into a pass.
+            ("full", "disabled", {"success", "skipped"}),
+            ("reuse", "disabled", {"skipped"}),
+        ):
             for result in ("success", "failure", "cancelled", "skipped", ""):
                 self.assertEqual(
-                    guard(shard_command, {**shard_env, "SELECTION": selection, "UNIT_RESULT": result}),
-                    result == expected,
-                    f"{selection} {result!r}",
+                    guard(
+                        shard_command,
+                        {
+                            **shard_env,
+                            "SELECTION": selection,
+                            "SHARDS": shards_state,
+                            "UNIT_RESULT": result,
+                        },
+                    ),
+                    result in accepted,
+                    f"{selection} {shards_state} {result!r}",
                 )
         downloads = {
             step["if"]: step["with"]
             for step in final["steps"]
             if step.get("uses", "").startswith("actions/download-artifact@")
         }
-        current = downloads["${{ needs.select.outputs.mode == 'full' }}"]
+        current = downloads[
+            "${{ needs.select.outputs.mode == 'full' && needs.select.outputs.shards == 'enabled' }}"
+        ]
         reused = downloads["${{ needs.select.outputs.mode == 'reuse' }}"]
         self.assertEqual(current["pattern"], "provider-unit-receipt-*")
         self.assertTrue(current["path"].endswith("provider-unit-receipts"))
