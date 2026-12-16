@@ -1,4 +1,4 @@
-"""Recent complete receipts may save scheduled compilation, never qualification."""
+"""Recent complete receipts of the same pinned inputs may save the shard matrix."""
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -6,13 +6,17 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
 from test_secure_provider import MODULE as BUILD
+
+LOCKFILE = BUILD.LOCKFILE
 from provider_test_shards import partition, reconcile, write_receipt
 import select_provider_validation as SELECT
 
@@ -29,10 +33,26 @@ def run_fixture():
             "path": SELECT.WORKFLOW, "created_at": "2026-11-01T00:00:00Z"}
 
 
-def jobs_fixture():
+def jobs_fixture(conclusion="success"):
     names = [f"check-0 / Provider unit tests / shard {i}" for i in range(16)]
     names += ["check-0 / Repository validation", "CI gate"]
-    return [{"name": name, "status": "completed", "conclusion": "success"} for name in names]
+    return [{"name": name, "status": "completed", "conclusion": conclusion} for name in names]
+
+
+def pages_fixture(runs, jobs=None, artifacts=("fixture",), by_run=None):
+    """Serve the run listing and the per-run endpoints the selector reads."""
+    def pages(endpoint, field):
+        if field == "jobs":
+            if by_run is not None:
+                return by_run[int(endpoint.split("/runs/")[1].split("/")[0])]["jobs"]
+            return jobs_fixture() if jobs is None else jobs
+        return list(artifacts)
+    return pages
+
+
+def github_fixture(runs):
+    """Answer the run listing; the selector reads only one page of it."""
+    return lambda endpoint: {"workflow_runs": list(runs)}
 
 
 def archive_fixture(entries):
@@ -49,9 +69,13 @@ def archive_fixture(entries):
 
 
 class SelectionTests(unittest.TestCase):
-    def test_trusted_run_requires_exact_source_repository_event_age_and_workflow(self):
-        self.assertTrue(SELECT.trusted_run(run_fixture(), REPO, SHA, NOW))
-        mutations = [("head_sha", "b" * 40), ("head_branch", "feature"),
+    def test_trusted_run_requires_repository_event_branch_age_and_workflow(self):
+        self.assertTrue(SELECT.trusted_run(run_fixture(), REPO, NOW))
+        changed_commit = run_fixture()
+        changed_commit["head_sha"] = "b" * 40
+        self.assertTrue(SELECT.trusted_run(changed_commit, REPO, NOW),
+                        "another commit is trusted only because its inputs are verified separately")
+        mutations = [("head_branch", "feature"),
                      ("event", "pull_request"), ("event", "schedule"),
                      ("conclusion", "failure"), ("status", "in_progress"),
                      ("path", ".github/workflows/other.yml"),
@@ -63,7 +87,7 @@ class SelectionTests(unittest.TestCase):
             run = run_fixture()
             run[key] = value
             with self.subTest(key=key, value=value):
-                self.assertFalse(SELECT.trusted_run(run, REPO, SHA, NOW))
+                self.assertFalse(SELECT.trusted_run(run, REPO, NOW))
 
     def test_complete_jobs_rejects_missing_duplicate_skipped_cancelled_and_incomplete(self):
         self.assertTrue(SELECT.complete_jobs(jobs_fixture()))
@@ -80,39 +104,104 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(SELECT.complete_jobs(jobs))
 
-    def test_non_schedule_always_requires_full_without_network(self):
-        with patch.object(SELECT, "github") as api:
-            for event in ("push", "pull_request", "workflow_dispatch", "merge_group"):
-                self.assertEqual(SELECT.select(REPO, SHA, event, NOW)["mode"], "full")
+    def test_every_trigger_reuses_a_verified_qualification_of_the_same_inputs(self):
+        with patch.object(SELECT, "github", side_effect=github_fixture([run_fixture()])), \
+                patch.object(SELECT, "pages", side_effect=pages_fixture([run_fixture()])), \
+                patch.object(SELECT, "verify_receipts",
+                             return_value={"inventory_sha256": "c" * 64}) as verify:
+            for event in ("push", "pull_request", "merge_group"):
+                with self.subTest(event=event):
+                    result = SELECT.select(REPO, SHA, event, NOW)
+                    self.assertEqual(result["mode"], "reuse")
+                    self.assertEqual(result["qualified_run_id"], 123)
+                    self.assertEqual(result["qualified_sha"], SHA)
+                    self.assertEqual(result["max_age_days"], 7)
+            self.assertEqual(verify.call_count, 3)
+
+    def test_a_repository_without_a_committed_lock_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(SELECT, "ROOT", Path(directory)), \
+                patch.object(SELECT, "github") as api:
+            for event in ("push", "pull_request", "schedule", "workflow_dispatch"):
+                with self.subTest(event=event), self.assertRaisesRegex(ValueError, LOCKFILE):
+                    SELECT.select(REPO, SHA, event, NOW)
             api.assert_not_called()
 
-    def test_valid_schedule_reuses_but_missing_or_api_failure_runs_full(self):
-        def pages(endpoint, field):
-            if field == "workflow_runs":
-                return [run_fixture()] if "event=push" in endpoint else []
-            return jobs_fixture() if field == "jobs" else ["fixture"]
-        with patch.object(SELECT, "pages", side_effect=pages), patch.object(
-            SELECT, "verify_receipts", return_value={"inventory_sha256": "c" * 64}
-        ):
-            result = SELECT.select(REPO, SHA, "schedule", NOW)
-            self.assertEqual(result["mode"], "scan")
-            self.assertEqual(result["qualified_run_id"], 123)
-            self.assertEqual(result["max_age_days"], 7)
+    def test_manual_dispatch_always_qualifies_now(self):
+        with patch.object(SELECT, "github", side_effect=github_fixture([run_fixture()])), \
+                patch.object(SELECT, "pages", side_effect=pages_fixture([run_fixture()])), \
+                patch.object(SELECT, "verify_receipts",
+                             return_value={"inventory_sha256": "c" * 64}) as verify:
+            self.assertEqual(SELECT.select(REPO, SHA, "workflow_dispatch", NOW)["mode"], "full")
+            verify.assert_not_called()
+
+    def test_schedule_keeps_the_scan_only_path(self):
+        with patch.object(SELECT, "github", side_effect=github_fixture([run_fixture()])), \
+                patch.object(SELECT, "pages", side_effect=pages_fixture([run_fixture()])), \
+                patch.object(SELECT, "verify_receipts",
+                             return_value={"inventory_sha256": "c" * 64}):
+            self.assertEqual(SELECT.select(REPO, SHA, "schedule", NOW)["mode"], "scan")
+
+    def test_absent_unverifiable_or_exhausted_evidence_requires_full(self):
+        for pages in (pages_fixture([]), pages_fixture([run_fixture()], jobs=jobs_fixture("skipped"))):
+            with patch.object(SELECT, "pages", side_effect=pages), \
+                    patch.object(SELECT, "verify_receipts",
+                                 return_value={"inventory_sha256": "c" * 64}) as verify:
+                for event in ("push", "pull_request", "schedule"):
+                    with self.subTest(event=event):
+                        self.assertEqual(SELECT.select(REPO, SHA, event, NOW)["mode"], "full")
+                verify.assert_not_called()
         for error in (OSError(), ValueError(), KeyError(), subprocess.TimeoutExpired("gh", 60)):
             with patch.object(SELECT, "pages", side_effect=error):
-                self.assertEqual(SELECT.select(REPO, SHA, "schedule", NOW)["mode"], "full")
-        with patch.object(SELECT, "pages", return_value=[]):
-            self.assertEqual(SELECT.select(REPO, SHA, "schedule", NOW)["mode"], "full")
+                for event in ("push", "pull_request", "schedule"):
+                    with self.subTest(event=event, error=type(error).__name__):
+                        self.assertEqual(SELECT.select(REPO, SHA, event, NOW)["mode"], "full")
 
     def test_invalid_receipts_never_fall_back_to_an_older_success(self):
-        def pages(endpoint, field):
-            if field == "workflow_runs":
-                return [run_fixture()] if "event=push" in endpoint else []
-            return jobs_fixture() if field == "jobs" else []
-        with patch.object(SELECT, "pages", side_effect=pages), patch.object(
-            SELECT, "verify_receipts", side_effect=ValueError("changed receipt")
-        ):
-            self.assertEqual(SELECT.select(REPO, SHA, "schedule", NOW)["mode"], "full")
+        older = run_fixture()
+        older["id"] = 122
+        with patch.object(SELECT, "github",
+                          side_effect=github_fixture([run_fixture(), older])), \
+                patch.object(SELECT, "pages", side_effect=pages_fixture([run_fixture(), older])), \
+                patch.object(SELECT, "verify_receipts",
+                             side_effect=ValueError("changed receipt")) as verify:
+            self.assertEqual(SELECT.select(REPO, SHA, "push", NOW)["mode"], "full")
+            self.assertEqual(verify.call_count, 1)
+
+    def test_a_run_that_adopted_receipts_never_qualifies_another_run(self):
+        adopted = run_fixture()
+        adopted["id"] = 124
+        older = run_fixture()
+        older["id"] = 122
+        served = {124: {"jobs": jobs_fixture("skipped")}, 122: {"jobs": jobs_fixture()}}
+        with patch.object(SELECT, "github", side_effect=github_fixture([adopted, older])), \
+                patch.object(SELECT, "pages",
+                          side_effect=pages_fixture([adopted, older], by_run=served)), \
+                patch.object(SELECT, "verify_receipts",
+                             return_value={"inventory_sha256": "c" * 64}) as verify:
+            result = SELECT.select(REPO, SHA, "pull_request", NOW)
+            self.assertEqual(result["mode"], "reuse")
+            self.assertEqual(result["qualified_run_id"], 122)
+            self.assertEqual(verify.call_args[0][1]["id"], 122)
+
+    def test_selection_publishes_the_reused_run_for_the_validation_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "decision.json"
+            for name in ("select_provider_validation.py", "provider_test_shards.py"):
+                (Path(directory) / name).write_text("fixture")
+            github_output = Path(directory) / "output"
+            with patch.object(SELECT, "select", return_value={
+                    "mode": "reuse", "reason": "reused", "source_sha": SHA,
+                    "qualified_run_id": 123, "qualified_sha": SHA}):
+                with patch.dict(os.environ, {
+                        "GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA,
+                        "GITHUB_EVENT_NAME": "push",
+                        "GITHUB_OUTPUT": str(github_output)}, clear=True):
+                    with patch.object(sys, "argv", ["select", "--output", str(output)]):
+                        SELECT.main()
+            written = github_output.read_text().splitlines()
+            self.assertEqual(written, ["mode=reuse", "qualified_run_id=123",
+                                       f"qualified_sha={SHA}"])
 
     def test_artifact_digest_ownership_expiration_and_member_safety(self):
         run = run_fixture()
@@ -148,12 +237,15 @@ class SelectionTests(unittest.TestCase):
             scripts.mkdir()
             for name in ("go.mod", "go.sum"):
                 (pin / name).write_text("pinned " + name)
+            lock = root / LOCKFILE
+            lock.write_text('provider "registry.terraform.io/cloudflare/cloudflare" {}\n')
             manifest = {"go_version": "go1.27.3", "source_sha256": "d" * 64,
                         "module_files": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in pin.iterdir()}}
             (pin / "manifest.json").write_text(json.dumps(manifest))
             for name in ("build_secure_provider.py", "provider_test_shards.py"):
                 (scripts / name).write_text("fixture " + name)
             context = {"qualification_id": SHA, "manifest": manifest,
+                       "lockfile": hashlib.sha256(lock.read_bytes()).hexdigest(),
                        "actual_go_version": manifest["go_version"],
                        "test_platform": "linux_amd64", "target_platform": "linux_amd64",
                        "scripts": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in scripts.iterdir()},
@@ -191,6 +283,13 @@ class SelectionTests(unittest.TestCase):
                 records["provider-unit-receipt-0"]["shard-0.log"] = original
                 (scripts / "build_secure_provider.py").write_text("changed builder")
                 with self.assertRaises(ValueError):
+                    SELECT.verify_receipts(artifacts, run, REPO, root)
+                (scripts / "build_secure_provider.py").write_text("fixture build_secure_provider.py")
+                lock.write_text('provider "registry.terraform.io/cloudflare/cloudflare" { version = "5.31.0" }\n')
+                with self.assertRaises(ValueError):
+                    SELECT.verify_receipts(artifacts, run, REPO, root)
+                lock.unlink()
+                with self.assertRaises(SystemExit):
                     SELECT.verify_receipts(artifacts, run, REPO, root)
 
 

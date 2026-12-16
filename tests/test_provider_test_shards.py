@@ -165,34 +165,61 @@ class ProviderShardTests(unittest.TestCase):
         self.assertEqual(shards["needs"], ["select", "provider_scan"])
         self.assertEqual(shards["strategy"]["max-parallel"], 4)
         self.assertIn("needs.select.outputs.mode == 'full'", shards["if"])
-        self.assertIn("needs.select.outputs.mode == 'full'", final["if"])
+        self.assertIn("needs.select.outputs.mode != 'scan'", final["if"])
         scan = workflow["jobs"]["provider_scan"]
-        self.assertIn("needs.select.outputs.mode == 'scan'", scan["if"])
-        self.assertIn("needs.select.outputs.mode == 'full'", scan["if"])
+        # The advisory scan is the part that goes stale, so it runs on every trigger.
+        self.assertNotIn("if", scan)
         self.assertTrue(any("--scan-only" in step.get("run", "") for step in scan["steps"]))
         adopted = next(
             step for step in shards["steps"]
             if step.get("name") == "Adopt the shared scan of this exact revision"
         )
         self.assertEqual(adopted["with"]["name"], "provider-fresh-scan")
-        guards = [
-            (step["env"], step["run"])
+
+        def guard(command, variables):
+            return subprocess.run(
+                ["bash", "-c", command],
+                env={**os.environ, **variables},
+                check=False,
+            ).returncode == 0
+
+        guards = {
+            step["name"]: (step["env"], step["run"])
             for step in final["steps"]
             if step.get("name", "").startswith("Require ")
-        ]
+        }
         self.assertEqual(
-            [value for env, _command in guards for value in env.values()],
-            ["${{ needs.provider_scan.result }}", "${{ needs.provider_unit_tests.result }}"],
+            sorted(guards), ["Require every provider test shard to succeed",
+                             "Require the shared scan to succeed"],
         )
-        for env, command in guards:
-            ((variable, _expected),) = tuple(env.items())
+        (scan_env, scan_command) = guards["Require the shared scan to succeed"]
+        self.assertEqual(sorted(scan_env), ["SCAN_RESULT"])
+        for result in ("success", "failure", "cancelled", "skipped", ""):
+            self.assertEqual(guard(scan_command, {**scan_env, "SCAN_RESULT": result}),
+                             result == "success")
+        (shard_env, shard_command) = guards["Require every provider test shard to succeed"]
+        self.assertEqual(sorted(shard_env), ["SELECTION", "UNIT_RESULT"])
+        for selection, expected in (("full", "success"), ("reuse", "skipped"), ("scan", "skipped")):
             for result in ("success", "failure", "cancelled", "skipped", ""):
-                actual = subprocess.run(
-                    ["bash", "-c", command],
-                    env={**os.environ, variable: result},
-                    check=False,
+                self.assertEqual(
+                    guard(shard_command, {**shard_env, "SELECTION": selection, "UNIT_RESULT": result}),
+                    result == expected,
+                    f"{selection} {result!r}",
                 )
-                self.assertEqual(actual.returncode == 0, result == "success")
+        downloads = {
+            step["if"]: step["with"]
+            for step in final["steps"]
+            if step.get("uses", "").startswith("actions/download-artifact@")
+        }
+        current = downloads["${{ needs.select.outputs.mode == 'full' }}"]
+        reused = downloads["${{ needs.select.outputs.mode == 'reuse' }}"]
+        self.assertEqual(current["pattern"], "provider-unit-receipt-*")
+        self.assertTrue(current["path"].endswith("provider-unit-receipts"))
+        self.assertNotIn("run-id", current)
+        self.assertEqual(reused["pattern"], "provider-unit-receipt-*")
+        self.assertTrue(reused["path"].endswith("provider-unit-receipts"))
+        self.assertEqual(reused["run-id"], "${{ needs.select.outputs.qualified_run_id }}")
+        self.assertEqual(reused["github-token"], "${{ github.token }}")
         final_command = next(
             step["run"]
             for step in final["steps"]
@@ -201,6 +228,12 @@ class ProviderShardTests(unittest.TestCase):
         )
         self.assertIn("--test-receipts", final_command)
         self.assertIn("--test-shards 16", final_command)
+        build = next(
+            step for step in final["steps"]
+            if step.get("name") == "Build and qualify the disclosed provider security patch"
+        )
+        self.assertEqual(build["env"]["QUALIFICATION_ID"],
+                         "${{ needs.select.outputs.qualified_sha || github.sha }}")
         self.assertEqual(final_command.count("scripts/test_tls_profile.py"), 3)
         self.assertIn("scripts/check_secure_provider.py", final_command)
 
