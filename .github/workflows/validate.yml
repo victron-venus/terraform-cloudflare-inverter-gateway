@@ -11,7 +11,7 @@ permissions:
 # refuses to run if the tier order it reads is not the order its profiles were
 # written for.
 env:
-  RUNNER_TOOLKIT_REVISION: 3eae04fdf902899e3eecfd9a89d7f0a29a391e65
+  RUNNER_TOOLKIT_REVISION: ed9cdadcd93b05f4cf86b875076e159961b4cd96
 jobs:
   placement:
     name: Runner placement
